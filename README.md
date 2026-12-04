@@ -16,6 +16,7 @@ Le nom du DAG contient « excel » parce que l'énoncé l'impose, mais le fichie
 Docker Desktop doit être démarré et son moteur Linux opérationnel. Depuis ce dossier :
 
 ```powershell
+copy .env.example .env
 docker compose up airflow-init
 docker compose up -d --build
 docker compose exec airflow-apiserver ls /opt/airflow/data
