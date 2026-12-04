@@ -1,0 +1,11 @@
+.venv/
+data/
+dags/
+logs/
+config/
+plugins/
+streamlit/
+*.pdf
+*.csv
+*.log
+__pycache__/

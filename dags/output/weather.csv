@@ -1,0 +1,2 @@
+ville,pays,latitude,longitude,date_heure,temperature_c,humidite_pct,vent_kmh,code_meteo,source
+Rabat,Maroc,34.01325,-6.83255,2026-11-25T10:30,19.2,52,9.3,2,open-meteo.com
