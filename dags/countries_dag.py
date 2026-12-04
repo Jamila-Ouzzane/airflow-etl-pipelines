@@ -1,43 +1,32 @@
-"""
-Activité 9 : Interroger une API et automatiser avec Airflow
+"""Fetch facts about a country from a public API and store them in a CSV.
 
-DAG exécuté une seule fois (@once) qui :
-  1. interroge une API pour un pays donné,
-  2. extrait le nom, la capitale, la population et la région,
-  3. enregistre ces données dans un fichier CSV.
+Runs once (@once); trigger it again with a config such as {"country": "japan"}
+to add more countries. Each country is one row: re-running updates it.
 
-Source principale : API REST Countries (v3.1), comme demandé dans l'énoncé.
-Source de secours : API de la Banque mondiale (gratuite, sans clé), utilisée
-automatiquement si REST Countries ne répond pas (depuis fin 2026 la v3.1 est
-dépréciée et la v5 exige une clé API).
+Primary source: REST Countries v3.1. Fallback: the World Bank API (free, no
+key), used automatically when REST Countries does not answer (v3.1 is
+deprecated and v5 requires an API key).
 """
 
-import csv
-import os
+from __future__ import annotations
+
 from datetime import datetime
 
 import requests
 
-# Compatible Airflow 2.x et Airflow 3.x
 try:
     from airflow.sdk import dag, task  # Airflow 3
-except ImportError:
+except ImportError:  # pragma: no cover
     from airflow.decorators import dag, task  # Airflow 2
+
+from pipeline_utils import data_dir, upsert_csv
 
 RESTCOUNTRIES_URL = "https://restcountries.com/v3.1/name/{country}"
 WORLDBANK_COUNTRIES_URL = "https://api.worldbank.org/v2/country?format=json&per_page=400"
 WORLDBANK_POP_URL = (
     "https://api.worldbank.org/v2/country/{code}/indicator/SP.POP.TOTL?format=json&mrnev=1"
 )
-
-# Dans Docker : /opt/airflow/data (dossier partagé avec le dashboard Streamlit).
-# En local : dags/output.
-OUTPUT_DIR = (
-    "/opt/airflow/data"
-    if os.path.isdir("/opt/airflow/data")
-    else os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
-)
-OUTPUT_FILE = os.path.join(OUTPUT_DIR, "countries.csv")
+OUTPUT_NAME = "countries.csv"
 FIELDNAMES = [
     "nom", "capitale", "population", "region",
     "latitude", "longitude", "source", "date_extraction",
@@ -45,12 +34,12 @@ FIELDNAMES = [
 
 
 def fetch_from_restcountries(country: str) -> dict:
-    """Source 1 : REST Countries v3.1."""
+    """Source 1: REST Countries v3.1."""
     r = requests.get(RESTCOUNTRIES_URL.format(country=country), timeout=30)
     r.raise_for_status()
     data = r.json()
     if not isinstance(data, list) or not data:
-        raise ValueError(f"Réponse inattendue de REST Countries : {data}")
+        raise ValueError(f"Unexpected REST Countries response: {data}")
     c = data[0]
     latlng = c.get("capitalInfo", {}).get("latlng") or c.get("latlng") or [None, None]
     return {
@@ -65,7 +54,7 @@ def fetch_from_restcountries(country: str) -> dict:
 
 
 def fetch_from_worldbank(country: str) -> dict:
-    """Source 2 (secours) : API Banque mondiale."""
+    """Source 2 (fallback): World Bank API."""
     r = requests.get(WORLDBANK_COUNTRIES_URL, timeout=30)
     r.raise_for_status()
     countries = r.json()[1]
@@ -76,7 +65,7 @@ def fetch_from_worldbank(country: str) -> dict:
         None,
     )
     if match is None:
-        raise ValueError(f"Pays introuvable dans l'API Banque mondiale : {country}")
+        raise ValueError(f"Country not found in the World Bank API: {country}")
 
     pop = requests.get(WORLDBANK_POP_URL.format(code=match["id"]), timeout=30)
     pop.raise_for_status()
@@ -93,50 +82,39 @@ def fetch_from_worldbank(country: str) -> dict:
     }
 
 
+def fetch_country(country: str) -> dict:
+    """Try REST Countries first, then fall back to the World Bank."""
+    try:
+        return fetch_from_restcountries(country)
+    except Exception as e:  # noqa: BLE001 - any failure triggers the fallback
+        print(f"REST Countries unavailable ({e}), falling back to the World Bank")
+        return fetch_from_worldbank(country)
+
+
 @dag(
     dag_id="rest_countries_to_csv",
-    description="Interroger une API pays et enregistrer le résultat en CSV",
-    schedule="@once",               # s'exécute une seule fois
+    description="Fetch country facts from a public API and store them in a CSV",
+    schedule="@once",
     start_date=datetime(2024, 1, 1),
     catchup=False,
-    max_active_runs=1,              # un run à la fois (évite d'écrire le CSV en parallèle)
-    params={"country": "morocco"},  # pays modifiable au lancement (Trigger DAG w/ config)
-    tags=["atelier9", "api", "csv"],
+    max_active_runs=1,  # one run at a time, so the CSV is never written in parallel
+    params={"country": "morocco"},  # change it with "Trigger DAG w/ config"
+    tags=["api", "csv", "etl"],
 )
 def rest_countries_to_csv():
-
     @task
     def extract(country: str) -> dict:
-        """Interroge l'API (REST Countries, sinon Banque mondiale) et extrait
-        nom, capitale, population et région."""
-        try:
-            record = fetch_from_restcountries(country)
-        except Exception as e:
-            print(f"REST Countries indisponible ({e}) -> bascule sur la Banque mondiale")
-            record = fetch_from_worldbank(country)
-        print(f"Données extraites : {record}")
+        record = fetch_country(country)
+        print(f"Extracted: {record}")
         return record
 
     @task
     def load(record: dict) -> str:
-        """Enregistre les données dans un fichier CSV (une ligne par pays :
-        le pays est mis à jour s'il existe déjà, ajouté sinon)."""
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
         record["date_extraction"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        rows = []
-        if os.path.exists(OUTPUT_FILE):
-            with open(OUTPUT_FILE, newline="", encoding="utf-8") as f:
-                rows = [r for r in csv.DictReader(f) if r.get("nom") != record["nom"]]
-        rows.append(record)
-
-        with open(OUTPUT_FILE, "w", newline="", encoding="utf-8") as f:
-            # ordre fixe : XCom ne conserve pas l'ordre des clés du dictionnaire
-            writer = csv.DictWriter(f, fieldnames=FIELDNAMES, extrasaction="ignore")
-            writer.writeheader()
-            writer.writerows(rows)
-        print(f"Données enregistrées dans {OUTPUT_FILE} ({len(rows)} pays)")
-        return OUTPUT_FILE
+        target = data_dir() / OUTPUT_NAME
+        total = upsert_csv(target, record, key="nom", fieldnames=FIELDNAMES)
+        print(f"Saved to {target} ({total} countries)")
+        return str(target)
 
     load(extract("{{ params.country }}"))
 

@@ -1,43 +1,111 @@
-# Activité 8 — Airflow et CSV
+# Airflow ETL pipelines + Streamlit dashboard
 
-Le dossier contient les deux parties de l'énoncé, le CSV d'origine et une solution complète.
+[![CI](https://github.com/Jamila-Ouzzane/airflow-etl-pipelines/actions/workflows/ci.yml/badge.svg)](https://github.com/Jamila-Ouzzane/airflow-etl-pipelines/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-3.1-017CEE?logo=apacheairflow&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker%20Compose-2496ED?logo=docker&logoColor=white)
+![pandas](https://img.shields.io/badge/pandas-150458?logo=pandas&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-FF4B4B?logo=streamlit&logoColor=white)
 
-## Ce que demande l'énoncé
+Three data pipelines orchestrated with **Apache Airflow 3** (CeleryExecutor, PostgreSQL, Redis) running in **Docker Compose**. They ingest a local CSV and two public REST APIs, and a **Streamlit** dashboard turns the results into charts and a map.
 
-1. Monter un dossier `data/` dans Airflow, à `/opt/airflow/data`, puis vérifier sa présence dans `airflow-apiserver` et `airflow-worker`.
-2. Créer et déclencher le DAG `lecture_excel_dag` pour lire le CSV, afficher ses dimensions et son aperçu dans les logs.
-3. Ajouter le résumé statistique, le filtrage des notes ≥ 12 et l'export `resultat_filtre.csv`, dans cet ordre.
-4. Ajouter un graphique Streamlit fondé sur les données filtrées.
+![Dashboard: grades tab](docs/dashboard-grades.png)
 
-Le nom du DAG contient « excel » parce que l'énoncé l'impose, mais le fichier traité est bien un CSV. Le code mal indenté dans le PDF a été corrigé.
+## Architecture
 
-## Démarrage avec Docker
+```mermaid
+flowchart LR
+    subgraph Sources
+        CSV[(Students CSV)]
+        RC[REST Countries API<br/>+ World Bank fallback]
+        OM[Open-Meteo API<br/>geocoding + forecast]
+    end
 
-Docker Desktop doit être démarré et son moteur Linux opérationnel. Depuis ce dossier :
+    subgraph Airflow["Airflow 3 · Docker Compose"]
+        D1[lecture_excel_dag<br/>profile · filter · export]
+        D2[rest_countries_to_csv<br/>extract · load]
+        D3[weather_to_csv<br/>geocode · extract · load]
+    end
 
-```powershell
-copy .env.example .env
+    DATA[(data/<br/>shared volume)]
+    UI[Streamlit dashboard<br/>:8501]
+
+    CSV --> D1 --> DATA
+    RC --> D2 --> DATA
+    OM --> D3 --> DATA
+    DATA --> UI
+```
+
+| Pipeline | What it does | Output |
+| --- | --- | --- |
+| `lecture_excel_dag` | Reads the students CSV, logs its shape and summary statistics, keeps grades ≥ 12, and prepares the chart data | `resultat_filtre.csv`, `donnees_graphique.csv` |
+| `rest_countries_to_csv` | Fetches a country's capital, population, region and coordinates. **Falls back to the World Bank API** when REST Countries is unavailable | `countries.csv` (one row per country) |
+| `weather_to_csv` | Geocodes a city, then fetches its current temperature, humidity, wind and conditions | `weather.csv` (one row per city) |
+
+The API pipelines take a parameter (`country` or `city`) through **Trigger DAG w/ config**. Re-running a pipeline updates that country's or city's row (an *upsert*), so runs are idempotent and never add duplicate rows.
+
+## Screenshots
+
+| Airflow: all pipelines green | Airflow: task graph of the CSV pipeline |
+| --- | --- |
+| ![Airflow DAG list](docs/airflow-dags.png) | ![Airflow graph view](docs/airflow-graph.png) |
+
+| Dashboard: countries map | Dashboard: weather |
+| --- | --- |
+| ![Countries tab](docs/dashboard-countries.png) | ![Weather tab](docs/dashboard-weather.png) |
+
+## Quick start
+
+Requires Docker Desktop.
+
+```bash
+cp .env.example .env              # Windows: copy .env.example .env
 docker compose up airflow-init
 docker compose up -d --build
-docker compose exec airflow-apiserver ls /opt/airflow/data
-docker compose exec airflow-worker ls /opt/airflow/data
 ```
 
-Ouvrir <http://localhost:8081> (identifiants `airflow` / `airflow`). Activer `lecture_excel_dag`, cliquer sur **Trigger DAG**, attendre que les cinq tâches réussissent, puis consulter leurs logs. Le graphique est à <http://localhost:8501>. Le port 8081 permet de conserver un autre projet Airflow sur le port 8080.
+- Airflow UI: <http://localhost:8081> (login `airflow` / `airflow`). Turn on a DAG and click **Trigger**.
+- Dashboard: <http://localhost:8501>. Each tab fills in as soon as its DAG has run.
 
-Le DAG génère `data/resultat_filtre.csv`, puis prépare `data/donnees_graphique.csv` à partir de ce résultat. L'application Streamlit lit ce second fichier et dessine le graphique avec `st.bar_chart`; elle affiche aussi le CSV filtré. Streamlit est un serveur interactif, donc le DAG prépare les données et l'application affiche le graphique quand on ouvre la page.
+To add data, open a DAG, choose **Trigger DAG w/ config**, and pass `{"country": "japan"}` or `{"city": "Casablanca"}`.
 
-Pour arrêter : `docker compose down`. Les fichiers dans `data/` restent sur le disque.
+Stop everything with `docker compose down`. The files in `data/` stay on disk.
 
-## Exécution locale du graphique sans Docker
+## Engineering notes
 
-Avec Python 3.12 et les fichiers de sortie déjà générés :
+- **TaskFlow API**: tasks are plain Python functions. The data logic (`load_students`, `filter_passing`, `fetch_country`, `upsert_csv`…) sits outside the task wrappers, so it can be unit-tested without running Airflow.
+- **Resilient ingestion**: every HTTP call has a timeout and checks its status code. The countries pipeline switches to a second provider if the first one fails.
+- **Safe writes**: `max_active_runs=1` on the API DAGs prevents two runs from writing the same CSV at once, and the column order is fixed because XCom does not preserve dictionary key order.
+- **One data contract**: Airflow and Streamlit share the `data/` volume, mounted read-only in the dashboard container.
+- **CI**: GitHub Actions runs `ruff`, builds the project's Airflow image and imports every DAG inside it, runs the unit tests, and renders the dashboard headlessly with Streamlit's `AppTest`.
 
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python -m pip install "streamlit>=1.49,<2" "pandas>=2.2,<3"
-$env:AIRFLOW_DATA_DIR = (Resolve-Path data).Path
-.\.venv\Scripts\streamlit run streamlit/app.py
+## Project structure
+
+```
+dags/
+  lecture_excel_dag.py     # CSV pipeline
+  countries_dag.py         # REST Countries / World Bank pipeline
+  weather_dag.py           # Open-Meteo pipeline
+  pipeline_utils.py        # shared paths and CSV upsert
+streamlit/app.py           # dashboard (Grades · Countries · Weather)
+tests/                     # DAG integrity, unit and dashboard tests
+data/data_tp_airflow.csv   # source dataset (other files in data/ are generated)
+docker-compose.yaml        # Airflow 3 + Postgres + Redis + Streamlit
 ```
 
-Le CSV fourni a 20 lignes et 4 colonnes. Le filtre `Note >= 12` retient 15 étudiants.
+## Running the tests
+
+```bash
+# Dashboard tests (any OS)
+pip install -r streamlit/requirements.txt -r requirements-dev.txt
+pytest tests/test_dashboard.py
+
+# DAG tests, inside the Airflow image (as in CI)
+docker build -t airflow-ci .
+docker run --rm -v "$PWD:/repo" -w /repo airflow-ci \
+  bash -c "pip install -q pytest && python -m pytest tests/test_dag_integrity.py tests/test_transforms.py"
+```
+
+---
+
+Built for the *IoT & Business Intelligence* course (Activity 8: Airflow and CSV files), then extended with the API pipelines, tests and CI. The original lab write-up in French is in [README.fr.md](README.fr.md).

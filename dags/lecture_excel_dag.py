@@ -1,75 +1,98 @@
-"""Lecture, analyse et filtrage du CSV de l'activité 8."""
+"""Read, profile and filter the students CSV, then prepare the dashboard data.
 
-from pathlib import Path
+The DAG id and task ids are the ones required by the lab ("excel" in the
+name is historical: the file processed is a CSV).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
 
 import pandas as pd
-from airflow import DAG
-from airflow.providers.standard.operators.python import PythonOperator
-from pendulum import datetime
+
+try:
+    from airflow.sdk import dag, task  # Airflow 3
+except ImportError:  # pragma: no cover
+    from airflow.decorators import dag, task  # Airflow 2
+
+from pipeline_utils import data_dir
+
+SOURCE_NAME = "data_tp_airflow.csv"
+FILTERED_NAME = "resultat_filtre.csv"
+CHART_NAME = "donnees_graphique.csv"
+PASS_MARK = 12
 
 
-DATA_DIR = Path("/opt/airflow/data")
-SOURCE = DATA_DIR / "data_tp_airflow.csv"
-FILTERED = DATA_DIR / "resultat_filtre.csv"
-CHART_DATA = DATA_DIR / "donnees_graphique.csv"
-
-
-def lire_csv():
-    df = pd.read_csv(SOURCE)
-    print(f"Nombre de lignes : {df.shape[0]}")
-    print(f"Nombre de colonnes : {df.shape[1]}")
-    print("Colonnes :", ", ".join(df.columns))
-    print("Aperçu :\n", df.head().to_string(index=False))
-
-
-def resume_donnees():
-    df = pd.read_csv(SOURCE)
-    print("=== Résumé statistique ===")
-    print(df.describe(include="all").to_string())
-
-
-def filtrer_donnees():
-    df = pd.read_csv(SOURCE)
+def load_students(path) -> pd.DataFrame:
+    """Load the students CSV and make sure the Note column is numeric."""
+    df = pd.read_csv(path)
+    missing = {"Nom", "Note"} - set(df.columns)
+    if missing:
+        raise ValueError(f"Missing columns in {path}: {sorted(missing)}")
     df["Note"] = pd.to_numeric(df["Note"], errors="raise")
-    df_filtre = df[df["Note"] >= 12]
-    print("=== Étudiants avec note ≥ 12 ===")
-    print("Nombre d'étudiants :", len(df_filtre))
-    print(df_filtre.to_string(index=False))
+    return df
 
 
-def sauvegarder_donnees():
-    df = pd.read_csv(SOURCE)
-    df["Note"] = pd.to_numeric(df["Note"], errors="raise")
-    df_filtre = df[df["Note"] >= 12]
-    df_filtre.to_csv(FILTERED, index=False)
-    print(f"Fichier sauvegardé : {FILTERED} ({len(df_filtre)} lignes)")
+def filter_passing(df: pd.DataFrame, threshold: float = PASS_MARK) -> pd.DataFrame:
+    """Keep students whose grade is at least `threshold`."""
+    return df[df["Note"] >= threshold]
 
 
-def preparer_graphique():
-    """Prepare the filtered CSV for the Streamlit bar chart."""
-    df = pd.read_csv(FILTERED)
+def chart_data(df: pd.DataFrame) -> pd.DataFrame:
+    """Name and grade, best grades first (ties sorted by name)."""
     if df.empty:
-        raise ValueError("Aucune note ≥ 12 à afficher")
-    if not {"Nom", "Note"}.issubset(df.columns):
-        raise ValueError("Le fichier filtré doit contenir Nom et Note")
-    chart = df[["Nom", "Note"]].sort_values(["Note", "Nom"], ascending=[False, True])
-    chart.to_csv(CHART_DATA, index=False)
-    print(f"Données du graphique : {CHART_DATA} ({len(chart)} étudiants)")
-    print("Ouvrir Streamlit sur http://localhost:8501 pour voir le graphique.")
+        raise ValueError(f"No grade >= {PASS_MARK} to plot")
+    return df[["Nom", "Note"]].sort_values(["Note", "Nom"], ascending=[False, True])
 
 
-with DAG(
+@dag(
     dag_id="lecture_excel_dag",
-    description="Traitement du CSV des étudiants (nom conservé selon l'énoncé)",
-    start_date=datetime(2024, 1, 1, tz="UTC"),
+    description="Profile and filter the students CSV, then feed the Streamlit dashboard",
     schedule=None,
+    start_date=datetime(2024, 1, 1),
     catchup=False,
-    tags=["atelier-8", "csv"],
-) as dag:
-    lecture_fichier = PythonOperator(task_id="lecture_fichier", python_callable=lire_csv)
-    resume = PythonOperator(task_id="resume_donnees", python_callable=resume_donnees)
-    filtrage = PythonOperator(task_id="filtrage_note", python_callable=filtrer_donnees)
-    sauvegarde = PythonOperator(task_id="sauvegarde_donnees", python_callable=sauvegarder_donnees)
-    graphique = PythonOperator(task_id="preparer_graphique", python_callable=preparer_graphique)
+    tags=["csv", "pandas", "streamlit"],
+)
+def lecture_excel_dag():
+    @task(task_id="lecture_fichier")
+    def read_file() -> str:
+        source = data_dir() / SOURCE_NAME
+        df = load_students(source)
+        print(f"Rows: {df.shape[0]} | Columns: {df.shape[1]}")
+        print("Columns:", ", ".join(df.columns))
+        print("Preview:\n", df.head().to_string(index=False))
+        return str(source)
 
-    lecture_fichier >> resume >> filtrage >> sauvegarde >> graphique
+    @task(task_id="resume_donnees")
+    def summarize(source: str) -> str:
+        print("=== Summary statistics ===")
+        print(load_students(source).describe(include="all").to_string())
+        return source
+
+    @task(task_id="filtrage_note")
+    def filter_grades(source: str) -> str:
+        passing = filter_passing(load_students(source))
+        print(f"=== Students with a grade >= {PASS_MARK}: {len(passing)} ===")
+        print(passing.to_string(index=False))
+        return source
+
+    @task(task_id="sauvegarde_donnees")
+    def save(source: str) -> str:
+        target = data_dir() / FILTERED_NAME
+        passing = filter_passing(load_students(source))
+        passing.to_csv(target, index=False)
+        print(f"Saved {target} ({len(passing)} rows)")
+        return str(target)
+
+    @task(task_id="preparer_graphique")
+    def prepare_chart(filtered: str) -> str:
+        target = data_dir() / CHART_NAME
+        chart = chart_data(load_students(filtered))
+        chart.to_csv(target, index=False)
+        print(f"Chart data: {target} ({len(chart)} students). Open http://localhost:8501")
+        return str(target)
+
+    prepare_chart(save(filter_grades(summarize(read_file()))))
+
+
+lecture_excel_dag()

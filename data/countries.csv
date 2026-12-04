@@ -1,9 +1,0 @@
-nom,capitale,population,region,latitude,longitude,source,date_extraction
-Morocco,Rabat,38430770,"Middle East, North Africa, Afghanistan & Pakistan",33.9905,-6.8704,api.worldbank.org,2026-11-25 12:04:52
-France,Paris,68720337,Europe & Central Asia,48.8566,2.35097,api.worldbank.org,2026-11-25 12:05:02
-Japan,Tokyo,123366734,East Asia & Pacific,35.67,139.77,api.worldbank.org,2026-11-25 12:05:13
-Brazil,Brasilia,212812405,Latin America & Caribbean ,-15.7801,-47.9292,api.worldbank.org,2026-11-25 12:05:19
-Canada,Ottawa,41651653,North America,45.4215,-75.6919,api.worldbank.org,2026-11-25 12:05:23
-India,New Delhi,1463865525,South Asia,28.6353,77.225,api.worldbank.org,2026-11-25 12:05:27
-Nigeria,Abuja,237527782,Sub-Saharan Africa ,9.05804,7.48906,api.worldbank.org,2026-11-25 12:05:46
-Germany,Berlin,83491249,Europe & Central Asia,52.5235,13.4115,api.worldbank.org,2026-11-25 12:05:51

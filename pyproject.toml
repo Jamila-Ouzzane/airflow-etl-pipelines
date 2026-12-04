@@ -1,0 +1,20 @@
+[project]
+name = "airflow-etl-pipelines"
+version = "1.0.0"
+description = "ETL pipelines orchestrated with Apache Airflow 3, with a Streamlit dashboard"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["dags"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["config", "logs", "plugins"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "BLE"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["pipeline_utils"]

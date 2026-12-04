@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+
+  dags:
+    name: DAG tests (Airflow 3 image)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the project's Airflow image
+        run: docker build -t airflow-ci .
+      - name: Import every DAG and run the unit tests
+        run: >
+          docker run --rm -v "$PWD:/repo" -w /repo -e PYTHONDONTWRITEBYTECODE=1 airflow-ci
+          bash -c "pip install -q pytest && python -m pytest -v -p no:cacheprovider
+          tests/test_dag_integrity.py tests/test_transforms.py"
+
+  dashboard:
+    name: Dashboard tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r streamlit/requirements.txt pytest
+      - run: python -m pytest -v tests/test_dashboard.py
